@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: gold
+      POSTGRES_PASSWORD: gold
+      POSTGRES_DB: gold_terminal
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gold -d gold_terminal"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  backend:
+    build: ./backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://gold:gold@postgres:5432/gold_terminal
+      CACHE_URL: redis://redis:6379/0
+      CORS_ORIGINS: http://localhost:3000
+      # Data providers (see .env.example for every option)
+      PRICE_PROVIDER: ${PRICE_PROVIDER:-yahoo}
+      YAHOO_SYMBOL: ${YAHOO_SYMBOL:-GC=F}
+      TWELVEDATA_API_KEY: ${TWELVEDATA_API_KEY:-}
+      CALENDAR_PROVIDER: ${CALENDAR_PROVIDER:-tradingview}
+      INVESTINGLIVE_CALENDAR_URL: ${INVESTINGLIVE_CALENDAR_URL:-}
+      FEDWATCH_PROVIDER: ${FEDWATCH_PROVIDER:-fedfunds}
+      FED_TARGET_RANGE: ${FED_TARGET_RANGE:-3.50-3.75}
+      FEDWATCH_STATIC_JSON: ${FEDWATCH_STATIC_JSON:-}
+      NEWS_PROVIDER: ${NEWS_PROVIDER:-rss}
+      NEWS_FEEDS: ${NEWS_FEEDS:-}
+      LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-opus-4-8}
+    ports:
+      - "8000:8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+
+volumes:
+  pgdata:
