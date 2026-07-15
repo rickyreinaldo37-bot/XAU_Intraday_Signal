@@ -10,6 +10,7 @@ from app.schemas.calendar import EconomicEvent
 from app.schemas.fedwatch import FedWatchOutlook
 from app.schemas.market import Candle, PriceQuote
 from app.schemas.news import NewsItem
+from app.schemas.outlook import DailySeries, MacroIndicators, PositioningSnapshot
 
 
 class PriceProvider(ABC):
@@ -41,6 +42,26 @@ class NewsProvider(ABC):
 
     @abstractmethod
     async def get_headlines(self, limit: int = 40) -> list[NewsItem]: ...
+
+
+class MacroMarketProvider(ABC):
+    """Cross-asset daily closes + macro series for the daily outlook."""
+
+    name: str = "base"
+
+    @abstractmethod
+    async def get_daily_closes(self, lookback_days: int = 260) -> dict[str, DailySeries]:
+        """Map of symbol -> daily OHLC series (oldest -> newest)."""
+
+    @abstractmethod
+    async def get_macro_indicators(self) -> MacroIndicators: ...
+
+
+class PositioningProvider(ABC):
+    name: str = "base"
+
+    @abstractmethod
+    async def get_positioning(self) -> PositioningSnapshot: ...
 
 
 class ProviderError(RuntimeError):

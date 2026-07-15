@@ -586,3 +586,161 @@ details.pillar-details summary::-webkit-details-marker {
   font-size: 12px;
   padding: 10px 14px;
 }
+
+/* ---------- daily outlook ---------- */
+.outlook-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1100px) {
+  .outlook-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.report-card .card-body {
+  max-height: calc(100vh - 160px);
+  overflow-y: auto;
+}
+
+.report {
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.report h1 {
+  font-size: 22px;
+  margin: 0 0 6px;
+  color: var(--gold, #e8c15a);
+}
+
+.report h2 {
+  font-size: 15px;
+  margin: 22px 0 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--panel-2);
+  text-transform: uppercase;
+  letter-spacing: 0.6px;
+}
+
+.report p {
+  margin: 8px 0;
+}
+
+.report ul {
+  margin: 8px 0;
+  padding-left: 20px;
+}
+
+.report li {
+  margin: 4px 0;
+}
+
+.report em {
+  color: var(--muted);
+}
+
+.report hr {
+  border: none;
+  border-top: 1px solid var(--panel-2);
+  margin: 18px 0;
+}
+
+.report blockquote {
+  margin: 12px 0;
+  padding: 8px 14px;
+  border-left: 3px solid var(--panel-2);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.report-table-wrap {
+  overflow-x: auto;
+  margin: 10px 0;
+}
+
+.report table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 12.5px;
+}
+
+.report th,
+.report td {
+  border: 1px solid var(--panel-2);
+  padding: 6px 9px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.report th {
+  color: var(--muted);
+  font-weight: 600;
+  text-transform: uppercase;
+  font-size: 11px;
+  letter-spacing: 0.4px;
+}
+
+.outlook-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.status-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+  padding: 4px 0;
+}
+
+.deliver-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  margin: 10px 0;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.outlook-history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 340px;
+  overflow-y: auto;
+}
+
+.outlook-history li.empty {
+  padding: 12px 16px;
+  font-size: 13px;
+}
+
+.outlook-history button {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--panel-2);
+  color: inherit;
+  padding: 9px 16px;
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.outlook-history button:hover {
+  background: var(--panel-2);
+}
+
+.outlook-history button.active {
+  background: var(--panel-2);
+  box-shadow: inset 2px 0 0 var(--gold, #e8c15a);
+}

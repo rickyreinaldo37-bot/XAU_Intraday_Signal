@@ -81,3 +81,19 @@ class SignalSnapshot(Base):
     overall_score: Mapped[float] = mapped_column(Float)
     price: Mapped[float | None] = mapped_column(Float, nullable=True)
     pillars_json: Mapped[str] = mapped_column(Text, default="{}")
+
+
+class DailyOutlookRow(Base):
+    """Archive of generated daily outlook reports (one or more per day)."""
+
+    __tablename__ = "daily_outlooks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    date: Mapped[str] = mapped_column(String(16), index=True)
+    generated_at: Mapped[str] = mapped_column(String(40), default=utcnow_iso)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    writer_source: Mapped[str] = mapped_column(String(12), default="template")
+    trigger: Mapped[str] = mapped_column(String(16), default="manual")
+    markdown: Mapped[str] = mapped_column(Text, default="")
+    evidence_json: Mapped[str] = mapped_column(Text, default="{}")
+    deliveries_json: Mapped[str] = mapped_column(Text, default="[]")

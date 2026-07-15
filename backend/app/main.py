@@ -9,12 +9,16 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.ai.narrator import build_narrator
+from app.ai.research_writer import build_research_writer
 from app.core.cache import Cache
 from app.core.config import get_settings
 from app.db.base import Database
+from app.delivery.channels import build_channels
 from app.providers.registry import Providers
-from app.routers import analysis, calendar, fedwatch, journal, market, news, planner, settings as settings_router, signal
+from app.routers import analysis, calendar, fedwatch, journal, market, news, outlook, planner, settings as settings_router, signal
 from app.services.market import MarketService
+from app.services.outlook import OutlookService
+from app.services.outlook_scheduler import OutlookScheduler
 from app.services.signal import SignalService
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -50,9 +54,35 @@ async def lifespan(app: FastAPI):
             settings.llm_max_tokens,
         ),
     )
+    app.state.outlook_service = OutlookService(
+        settings=settings,
+        db=app.state.db,
+        signal_service=app.state.signal_service,
+        macro_market=providers.macro_market,
+        positioning=providers.positioning,
+        writer=build_research_writer(
+            settings.llm_provider,
+            settings.anthropic_api_key,
+            settings.anthropic_model,
+            settings.outlook_max_tokens,
+        ),
+        channels=build_channels(settings, app.state.http),
+    )
+    app.state.outlook_scheduler = None
+    if settings.outlook_enabled:
+        scheduler = OutlookScheduler(
+            app.state.outlook_service,
+            hour_utc=settings.outlook_hour_utc,
+            minute_utc=settings.outlook_minute_utc,
+            weekdays_only=settings.outlook_weekdays_only,
+        )
+        scheduler.start()
+        app.state.outlook_scheduler = scheduler
     try:
         yield
     finally:
+        if app.state.outlook_scheduler is not None:
+            await app.state.outlook_scheduler.stop()
         await app.state.http.aclose()
         await app.state.cache.close()
         await app.state.db.dispose()
@@ -92,6 +122,7 @@ def create_app() -> FastAPI:
     app.include_router(planner.router)
     app.include_router(journal.router)
     app.include_router(settings_router.router)
+    app.include_router(outlook.router)
     return app
 
 

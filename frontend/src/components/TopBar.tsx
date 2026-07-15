@@ -9,6 +9,7 @@ import type { PriceQuote, SignalResult } from "@/lib/types";
 
 const LINKS = [
   { href: "/", label: "Dashboard" },
+  { href: "/outlook", label: "Outlook" },
   { href: "/planner", label: "Planner" },
   { href: "/journal", label: "Journal" },
   { href: "/settings", label: "Settings" },

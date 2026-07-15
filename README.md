@@ -1,10 +1,13 @@
 # Gold AI Terminal
 
-AI-powered **intraday decision support for XAU/USD (gold)**. The terminal aggregates four
-information pillars — live technicals, US macro releases, Fed rate expectations, and
-Reuters-sourced geopolitical news — scores each one deterministically, fuses them into a
-**bullish / bearish / neutral bias with a 0–100 confidence score**, and explains every
-conclusion with evidence. Claude writes the trader brief; the numbers never come from the LLM.
+AI-powered **intraday decision support and daily research for XAU/USD (gold)**. The terminal
+aggregates four information pillars — live technicals, US macro releases, Fed rate
+expectations, and Reuters-sourced geopolitical news — scores each one deterministically,
+fuses them into a **bullish / bearish / neutral bias with a 0–100 confidence score**, and
+explains every conclusion with evidence. On top of the intraday engine, a **daily outlook
+agent** assembles a cross-asset evidence pack (real yields, DXY, positioning, ETF flows,
+scenarios) and publishes an institutional-style **daily market outlook** to your clients via
+Telegram, email or webhook. Claude writes the prose; the numbers never come from the LLM.
 
 > ⚠️ **This is decision support, not an autotrader.** The application never executes trades,
 > never connects to a broker, and never guarantees profitability. Nothing it produces is
@@ -23,6 +26,7 @@ The original product requirements document lives in [`docs/PRD.md`](docs/PRD.md)
 | **News intelligence** | Reuters headlines via Google News RSS (configurable feeds), keyword-scored into a 0–100 geopolitical risk index with 12-hour half-life decay |
 | **AI decision engine** | Weighted fusion of the four pillar scores → bias + confidence; disagreement between pillars and missing data lower confidence; imminent high-impact events cap it and raise a warning |
 | **AI narration** | Claude (via the `anthropic` SDK) turns the deterministic evidence into a short trader brief; a template narrator takes over automatically when no API key is configured |
+| **Daily outlook agent** | Scheduled, client-facing XAU/USD research note: cross-asset recap (silver, DXY, UST yields, S&P 500, WTI, VIX), FRED real yields/breakevens, Fed pricing, geopolitical themes, CFTC COT + GLD flows, technical map, and a probability-weighted base/bull/bear scenario table — written by Claude (deterministic template fallback), archived, and delivered via Telegram / SMTP email / webhook. See [`docs/DAILY_OUTLOOK.md`](docs/DAILY_OUTLOOK.md) |
 | **Trade planner** | Converts the current signal into a plan skeleton: entry (market or OB pullback), structure-based stop with ATR buffer, TP at the next level with a 1.5R minimum, position size from your account/risk settings |
 | **Journal** | Trade log with automatic PnL/R computation, win rate, expectancy, profit factor, max drawdown and an equity curve |
 | **Settings** | Pillar weights, confidence threshold, account size and risk % — editable at runtime |
@@ -32,14 +36,18 @@ The original product requirements document lives in [`docs/PRD.md`](docs/PRD.md)
 ```
 frontend/  Next.js 14 + TypeScript + SWR + lightweight-charts (dark terminal UI)
 backend/   FastAPI + Pydantic v2
-  app/providers/   swappable data sources (price, calendar, fedwatch, news)
-  app/analysis/    pure technical-analysis functions (fully unit-tested)
+  app/providers/   swappable data sources (price, calendar, fedwatch, news,
+                   cross-asset market data, COT/ETF positioning)
+  app/analysis/    pure analytics (technicals, cross-asset stats, scenarios)
   app/scoring/     pillar scorers + fusion (fully unit-tested)
-  app/ai/          Claude narration with deterministic fallback
-  app/services/    orchestration, caching, planner, journal stats
+  app/ai/          Claude narration + daily research writer, deterministic fallbacks
+  app/delivery/    outlook delivery channels (telegram, SMTP email, webhook)
+  app/services/    orchestration, caching, planner, journal stats, outlook agent
   app/routers/     REST API (/api/...)
-  tests/           88 pytest tests for all analytical logic
+  app/outlook_cli.py  cron/CI entrypoint: python -m app.outlook_cli
+  tests/           136 pytest tests for all analytical logic
 docker-compose.yml PostgreSQL + Redis + backend + frontend
+.github/workflows/daily-outlook.yml  serverless daily publication (optional)
 ```
 
 Every external source sits behind a provider interface selected by environment variables, so
@@ -89,8 +97,30 @@ Run the entire stack with zero network access (synthetic candles + fixture data)
 
 ```bash
 PRICE_PROVIDER=synthetic CALENDAR_PROVIDER=fixture FEDWATCH_PROVIDER=fixture \
-NEWS_PROVIDER=fixture LLM_PROVIDER=none uvicorn app.main:app --port 8000
+NEWS_PROVIDER=fixture LLM_PROVIDER=none MACRO_MARKET_PROVIDER=fixture \
+POSITIONING_PROVIDER=fixture uvicorn app.main:app --port 8000
 ```
+
+## Daily client outlook
+
+The outlook agent publishes a full research note every day (default 06:00 UTC,
+Mon–Fri) and delivers it to any subset of Telegram / SMTP email / webhook —
+see [`docs/DAILY_OUTLOOK.md`](docs/DAILY_OUTLOOK.md) for the pipeline, the
+scenario model, and every configuration knob.
+
+```bash
+# one-off from the shell (respects all .env configuration)
+cd backend && python -m app.outlook_cli --print          # generate + deliver
+cd backend && python -m app.outlook_cli --no-deliver     # dry run
+
+# or on-demand via the API / the /outlook page in the UI
+curl -X POST localhost:8000/api/outlook/generate \
+  -H 'content-type: application/json' -d '{"deliver": false}'
+```
+
+Three ways to schedule it: the built-in scheduler (`OUTLOOK_ENABLED=true`,
+default), your own cron calling the CLI, or the included GitHub Actions
+workflow (`.github/workflows/daily-outlook.yml`).
 
 ## Data sources & honest limitations
 
@@ -123,8 +153,10 @@ UI and passed verbatim to the narrator.
 ## API surface
 
 `GET /api/market/price · /api/market/candles · /api/analysis/technical · /api/calendar ·
-/api/fedwatch · /api/news · /api/signal · /api/signal/history · /api/plans/suggest` plus CRUD
-for `/api/plans`, `/api/journal` (+`/stats`) and `/api/settings`. Interactive docs at `/docs`.
+/api/fedwatch · /api/news · /api/signal · /api/signal/history · /api/plans/suggest ·
+/api/outlook/latest · /api/outlook/history · /api/outlook/status` plus
+`POST /api/outlook/generate` and CRUD for `/api/plans`, `/api/journal` (+`/stats`) and
+`/api/settings`. Interactive docs at `/docs`.
 
 ## Roadmap alignment (PRD)
 
@@ -133,6 +165,8 @@ for `/api/plans`, `/api/journal` (+`/stats`) and `/api/settings`. Interactive do
 - ✅ Phase 3 – Economic calendar + FedWatch
 - ✅ Phase 4 – Reuters news + AI reasoning
 - ✅ Phase 5 – Journal + planner + analytics
+- ✅ Phase 5.5 – Daily client outlook agent (cross-asset evidence pack, scheduled
+  research note, Telegram/email/webhook delivery)
 - ◻️ Phase 6 – Polish & deployment hardening (auth, alembic migrations, websockets,
   multi-timeframe confluence, backtesting the scoring weights)
 

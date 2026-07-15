@@ -1,0 +1,69 @@
+# Serverless alternative to the in-app scheduler: generate and deliver the
+# daily XAU outlook from GitHub Actions. Configure the secrets referenced
+# below (only the channels you use need secrets) and disable the in-app
+# scheduler (OUTLOOK_ENABLED=false) if the API is also deployed somewhere.
+#
+# Note: the Actions run uses an ephemeral SQLite database, so the web UI's
+# archive will not contain CI-generated reports - clients still receive them
+# via Telegram/email/webhook, and the report is uploaded as a build artifact.
+name: Daily XAU Outlook
+
+on:
+  schedule:
+    # 06:00 UTC, Monday-Friday (pre-London AM session)
+    - cron: "0 6 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      deliver:
+        description: "Deliver to client channels (false = dry run)"
+        type: boolean
+        default: true
+
+jobs:
+  outlook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install backend
+        working-directory: backend
+        run: pip install -r requirements.txt
+
+      - name: Generate and deliver outlook
+        working-directory: backend
+        env:
+          OUTLOOK_ENABLED: "false"           # no in-app scheduler in CI
+          OUTLOOK_DIR: ./data/outlooks
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_IDS: ${{ secrets.TELEGRAM_CHAT_IDS }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT || 587 }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          SMTP_FROM: ${{ secrets.SMTP_FROM }}
+          OUTLOOK_EMAIL_TO: ${{ secrets.OUTLOOK_EMAIL_TO }}
+          OUTLOOK_WEBHOOK_URL: ${{ secrets.OUTLOOK_WEBHOOK_URL }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.deliver }}" = "false" ]; then
+            python -m app.outlook_cli --no-deliver --print
+          else
+            python -m app.outlook_cli --print
+          fi
+
+      - name: Upload report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xau-outlook
+          path: backend/data/outlooks/*.md
+          if-no-files-found: ignore
+          retention-days: 30

@@ -262,3 +262,58 @@ export interface ProviderInfo {
   llm_configured: boolean;
   symbol: string;
 }
+
+export interface OutlookScenario {
+  name: "Base" | "Bull" | "Bear";
+  probability: number;
+  price_low: number;
+  price_high: number;
+  drivers: string[];
+  invalidation: string | null;
+}
+
+export interface OutlookDeliveryResult {
+  channel: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface OutlookEvidenceLite {
+  as_of_ts: number;
+  as_of_date: string;
+  scenarios: OutlookScenario[];
+  warnings: string[];
+  signal: SignalResult | null;
+  data_sources: Record<string, string>;
+}
+
+export interface DailyOutlook {
+  id: number | null;
+  date: string;
+  generated_at: string;
+  title: string;
+  markdown: string;
+  writer_source: "llm" | "template";
+  trigger: string;
+  evidence: OutlookEvidenceLite | null;
+  deliveries: OutlookDeliveryResult[];
+}
+
+export interface OutlookSummary {
+  id: number;
+  date: string;
+  generated_at: string;
+  title: string;
+  writer_source: string;
+  trigger: string;
+}
+
+export interface OutlookStatus {
+  scheduler_enabled: boolean;
+  next_run_utc: string | null;
+  hour_utc: number;
+  minute_utc: number;
+  weekdays_only: boolean;
+  channels: string[];
+  last_outlook_date: string | null;
+}

@@ -75,6 +75,34 @@ class Settings(BaseSettings):
     anthropic_model: str = "claude-opus-4-8"
     llm_max_tokens: int = 1200
 
+    # Daily outlook agent
+    outlook_enabled: bool = True  # in-app daily scheduler on/off
+    outlook_hour_utc: int = 6
+    outlook_minute_utc: int = 0
+    outlook_weekdays_only: bool = True
+    outlook_max_tokens: int = 8000  # research note is long-form
+    outlook_dir: str = "./data/outlooks"  # file copy of each report ("" disables)
+    macro_market_provider: str = "yahoo"  # yahoo | fixture
+    positioning_provider: str = "cftc"  # cftc | fixture | none
+    fred_api_key: str = ""  # free key from fred.stlouisfed.org for real yields
+    gld_holdings_url: str = (
+        "https://www.spdrgoldshares.com/assets/dynamic/GLD/GLD_US_archive_EN.csv"
+    )
+    # Optional universe override: "SYMBOL|Label|unit;..." (unit: usd|index|pct_yield)
+    outlook_universe: str = ""
+
+    # Outlook delivery channels (each optional)
+    telegram_bot_token: str = ""
+    telegram_chat_ids: str = ""  # comma separated
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
+    outlook_email_to: str = ""  # comma separated
+    outlook_webhook_url: str = ""
+
     # Signal engine defaults
     weight_technical: float = 0.40
     weight_fed: float = 0.20
@@ -89,6 +117,14 @@ class Settings(BaseSettings):
     @property
     def calendar_currency_list(self) -> list[str]:
         return [c.strip().upper() for c in self.calendar_currencies.split(",") if c.strip()]
+
+    @property
+    def telegram_chat_id_list(self) -> list[str]:
+        return [c.strip() for c in self.telegram_chat_ids.split(",") if c.strip()]
+
+    @property
+    def outlook_email_to_list(self) -> list[str]:
+        return [c.strip() for c in self.outlook_email_to.split(",") if c.strip()]
 
     @property
     def fomc_meeting_dates(self) -> list[date]:

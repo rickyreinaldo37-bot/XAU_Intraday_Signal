@@ -4,7 +4,14 @@ from __future__ import annotations
 import httpx
 
 from app.core.config import Settings
-from app.providers.base import CalendarProvider, FedWatchProvider, NewsProvider, PriceProvider
+from app.providers.base import (
+    CalendarProvider,
+    FedWatchProvider,
+    MacroMarketProvider,
+    NewsProvider,
+    PositioningProvider,
+    PriceProvider,
+)
 from app.providers.economic_calendar import (
     ChainedCalendarProvider,
     FixtureCalendarProvider,
@@ -18,7 +25,17 @@ from app.providers.fedwatch import (
     FixtureFedWatchProvider,
     StaticFedWatchProvider,
 )
+from app.providers.macro_market import (
+    FixtureMacroMarketProvider,
+    YahooMacroMarketProvider,
+    parse_universe,
+)
 from app.providers.news import FixtureNewsProvider, RssNewsProvider
+from app.providers.positioning import (
+    CftcPositioningProvider,
+    DisabledPositioningProvider,
+    FixturePositioningProvider,
+)
 from app.providers.prices import (
     SyntheticPriceProvider,
     TwelveDataPriceProvider,
@@ -33,6 +50,8 @@ class Providers:
         self.calendar = _build_calendar(settings, client)
         self.fedwatch = _build_fedwatch(settings, client)
         self.news = _build_news(settings, client)
+        self.macro_market = _build_macro_market(settings, client)
+        self.positioning = _build_positioning(settings, client)
 
 
 def _build_price(settings: Settings, client: httpx.AsyncClient) -> PriceProvider:
@@ -77,3 +96,24 @@ def _build_news(settings: Settings, client: httpx.AsyncClient) -> NewsProvider:
         return FixtureNewsProvider()
     feeds = [f.strip() for f in settings.news_feeds.split(",") if f.strip()] or None
     return RssNewsProvider(client, feeds)
+
+
+def _build_macro_market(settings: Settings, client: httpx.AsyncClient) -> MacroMarketProvider:
+    if settings.macro_market_provider == "fixture":
+        return FixtureMacroMarketProvider()
+    universe = parse_universe(settings.outlook_universe) or None
+    gold_symbol = settings.yahoo_symbol if settings.price_provider != "synthetic" else "GC=F"
+    return YahooMacroMarketProvider(
+        client,
+        gold_symbol=gold_symbol,
+        fred_api_key=settings.fred_api_key,
+        universe=universe,
+    )
+
+
+def _build_positioning(settings: Settings, client: httpx.AsyncClient) -> PositioningProvider:
+    if settings.positioning_provider == "fixture":
+        return FixturePositioningProvider()
+    if settings.positioning_provider == "none":
+        return DisabledPositioningProvider()
+    return CftcPositioningProvider(client, settings.gld_holdings_url)
