@@ -1,0 +1,312 @@
+//@version=5
+// =============================================================================
+// Markov Regime — Bull / Bear / Sideways  (v2)
+// =============================================================================
+// Live, on-chart Markov regime framework. Labels every bar Bull/Bear/Sideways
+// from a rolling log-return rule (fixed % or volatility-scaled), builds the
+// 3x3 transition matrix from confirmed-bar history, iterates the stationary
+// distribution, and prints both as corner cards plus a live directional signal.
+//
+// Author: Lewis Jackson · Framework: Roan (@RohOnChain)
+//
+// v2 CHANGES vs v1
+//   FIX  Stationary distribution was read in internal index order but rendered
+//        under Bull/Bear/Side headers (the "BULL 100%" screenshot bug). The
+//        internal encoding is now 0=Bull 1=Bear 2=Side — identical to display
+//        order everywhere, so no remap exists to get wrong.
+//   FIX  Stationary was taken from row 0 of P^n, which is wrong when the chain
+//        is not ergodic (e.g. one regime absorbing). Now iterates a probability
+//        VECTOR seeded from empirical state frequencies: pi := pi * P. Cheaper
+//        (9 mults/iter, no 3x3 matmul) and always well-defined.
+//   NEW  Volatility-scaled thresholds (default ON): threshold = k x rolling
+//        window volatility, so the same script works on gold 5m, BTC daily,
+//        SPY weekly without retuning. Fixed % thresholds remain as fallback.
+//   NEW  Rows with zero observed transitions render as "–" instead of a
+//        fabricated uniform 33% — plus a transition sample count (n=) footer.
+//   NEW  Live signal = P(next=Bull|now) − P(next=Bear|now), shown in the
+//        banner as LONG / FLAT / SHORT with a configurable dead zone, plus
+//        alertconditions on durable regime flips and signal crossings.
+//   NEW  Optional exponential count decay (rolling memory) and Laplace
+//        smoothing (kills 0%/100% cells from tiny samples).
+//   NEW  Debounce unified: the same confirmation window gates chart labels
+//        AND (optionally) the transition counting, so one-bar flickers no
+//        longer dilute the persistence diagonal.
+//
+// PALETTE (unchanged from v1 storyboard):
+//   Bull #84BBA1 · Bear #C57F86 · Side #A4ABB7 · card accent #3FDE7E
+// =============================================================================
+
+indicator("Markov Regime — Bull / Bear / Sideways (v2)", overlay = true, max_labels_count = 500)
+
+// ────────────────────────────────────────────────────────────────────────────
+// Inputs
+// ────────────────────────────────────────────────────────────────────────────
+grp_logic    = "Regime logic"
+grp_est      = "Matrix estimation"
+grp_signal   = "Signal"
+grp_display  = "Display"
+grp_position = "Table positions"
+
+lookback_window    = input.int(20,    "Lookback window (bars)",            minval = 5,    maxval = 250,  group = grp_logic, tooltip = "Bars used for the rolling log-return and (if enabled) the volatility scale.")
+use_vol_scaling    = input.bool(true, "Volatility-scaled thresholds",      group = grp_logic, tooltip = "Threshold = k x rolling window volatility instead of a fixed %. Makes the same settings work on any symbol and any timeframe. Recommended ON.")
+vol_k              = input.float(1.25,"Threshold (x window volatility)",   minval = 0.25, maxval = 5.0,  step = 0.25, group = grp_logic, tooltip = "Only used when volatility scaling is ON. Higher = stricter Bull/Bear labels, more Sideways.")
+bull_threshold_pct = input.float(5.0, "Fixed Bull threshold (%)",          minval = 0.1,  maxval = 50.0, step = 0.1,  group = grp_logic, tooltip = "Only used when volatility scaling is OFF.")
+bear_threshold_pct = input.float(5.0, "Fixed Bear threshold (%)",          minval = 0.1,  maxval = 50.0, step = 0.1,  group = grp_logic, tooltip = "Only used when volatility scaling is OFF. Set independently for asymmetric thresholds.")
+confirm_bars       = input.int(3,     "Regime confirmation bars",          minval = 1,    maxval = 50,   group = grp_logic, tooltip = "A new regime must persist this many confirmed bars to count as a durable flip. Gates chart labels, flip alerts, and (optionally) matrix counting.")
+
+count_debounced    = input.bool(true, "Count debounced regimes only",      group = grp_est, tooltip = "ON: the matrix ignores one-bar regime flickers (recommended — raw counting systematically understates the persistence diagonal). OFF: v1 behaviour, every raw flip is counted.")
+decay_per_bar      = input.float(1.0, "Count decay per bar (1 = off)",     minval = 0.9,  maxval = 1.0,  step = 0.001, group = grp_est, tooltip = "Exponential forgetting. Effective memory ~ 1/(1-decay) bars: 0.999 ~ 1000 bars, 0.997 ~ 333 bars. 1.0 = remember all visible history equally (v1 behaviour).")
+laplace_alpha      = input.float(1.0, "Laplace smoothing (pseudo-counts)", minval = 0.0,  maxval = 10.0, step = 0.5,  group = grp_est, tooltip = "Added to every cell before normalising. Prevents 0%/100% extremes from small samples. 0 = raw MLE.")
+stationary_iters   = input.int(50,    "Stationary iterations",             minval = 10,   maxval = 200,  group = grp_est, tooltip = "pi := pi * P repetitions. 50 is essentially converged for any 3x3 stochastic matrix.")
+
+dead_zone          = input.float(0.10,"Signal dead zone",                  minval = 0.0,  maxval = 0.9,  step = 0.05, group = grp_signal, tooltip = "Signal = P(next=Bull) - P(next=Bear) for the current state. |signal| below this reads FLAT — edges thinner than spread are not tradable.")
+
+show_regime_ribbon     = input.bool(true, "Show regime ribbon",             group = grp_display)
+show_regime_banner     = input.bool(true, "Show current-regime banner",     group = grp_display)
+show_matrix_table      = input.bool(true, "Show transition matrix",         group = grp_display)
+show_stationary_table  = input.bool(true, "Show stationary distribution",   group = grp_display)
+show_transition_labels = input.bool(true, "Label state transitions",        group = grp_display, tooltip = "One label per durable regime change, e.g. BULL -> BEAR.")
+table_text_size        = input.string("huge", "Table text size", options = ["small","normal","large","huge"], group = grp_display)
+
+banner_position_input     = input.string("top_left",     "Banner position",     options = ["top_left","top_center","top_right","middle_left","middle_center","middle_right","bottom_left","bottom_center","bottom_right"], group = grp_position)
+matrix_position_input     = input.string("top_right",    "Matrix position",     options = ["top_left","top_center","top_right","middle_left","middle_center","middle_right","bottom_left","bottom_center","bottom_right"], group = grp_position)
+stationary_position_input = input.string("bottom_right", "Stationary position", options = ["top_left","top_center","top_right","middle_left","middle_center","middle_right","bottom_left","bottom_center","bottom_right"], group = grp_position)
+
+// ────────────────────────────────────────────────────────────────────────────
+// Position / size mapping (runs once at compile — series-string -> simple
+// position is the classic v5 footgun for configurable tables)
+// ────────────────────────────────────────────────────────────────────────────
+position_from_string(s) =>
+    switch s
+        "top_left"      => position.top_left
+        "top_center"    => position.top_center
+        "top_right"     => position.top_right
+        "middle_left"   => position.middle_left
+        "middle_center" => position.middle_center
+        "middle_right"  => position.middle_right
+        "bottom_left"   => position.bottom_left
+        "bottom_center" => position.bottom_center
+        "bottom_right"  => position.bottom_right
+        => position.top_right
+
+banner_pos     = position_from_string(banner_position_input)
+matrix_pos     = position_from_string(matrix_position_input)
+stationary_pos = position_from_string(stationary_position_input)
+
+size_from_string(s) =>
+    switch s
+        "small"  => size.small
+        "normal" => size.normal
+        "large"  => size.large
+        "huge"   => size.huge
+        => size.large
+notch_down(s) =>
+    switch s
+        "huge"   => "large"
+        "large"  => "normal"
+        "normal" => "small"
+        => "small"
+val_size = size_from_string(table_text_size)
+hdr_size = size_from_string(notch_down(table_text_size))
+
+// ────────────────────────────────────────────────────────────────────────────
+// Palette — Pine transp is 0..100 where 100 = fully transparent (opposite of
+// CSS alpha). Bull #84BBA1 · Bear #C57F86 · Side #A4ABB7.
+// ────────────────────────────────────────────────────────────────────────────
+c_bull_solid = color.rgb(132, 187, 161, 30)
+c_bear_solid = color.rgb(197, 127, 134, 30)
+c_side_solid = color.rgb(164, 171, 183, 30)
+
+c_card_bg    = color.new(#0B0F0D, 8)
+c_card_frame = color.new(#3FDE7E, 78)
+c_accent     = #3FDE7E
+c_diag_bg    = color.new(#3FDE7E, 80)
+c_diag_txt   = #6BF0A6
+c_off_txt    = color.new(color.white, 55)
+c_hdr_txt    = color.new(color.white, 35)
+c_foot_txt   = color.new(color.white, 60)
+c_bg         = color.new(color.black, 30)
+
+// ────────────────────────────────────────────────────────────────────────────
+// State encoding — 0 = Bull, 1 = Bear, 2 = Side, EVERYWHERE (arrays, tables,
+// stationary vector). Display order equals internal order by construction;
+// the v1 disp_to_internal remap (and the bug class it invited) is gone.
+// ────────────────────────────────────────────────────────────────────────────
+regime_solid(r) => r == 0 ? c_bull_solid : r == 1 ? c_bear_solid : c_side_solid
+regime_name(r)  => r == 0 ? "Bull"       : r == 1 ? "Bear"       : "Sideways"
+regime_abbr(r)  => r == 0 ? "BULL"       : r == 1 ? "BEAR"       : "SIDE"
+
+// ────────────────────────────────────────────────────────────────────────────
+// Per-bar regime label — volatility-scaled by default
+// ────────────────────────────────────────────────────────────────────────────
+log_ret = math.log(close / close[lookback_window])
+ret1    = math.log(close / close[1])
+sigma_w = ta.stdev(ret1, lookback_window) * math.sqrt(lookback_window)  // window-horizon vol
+
+thr_up = use_vol_scaling ? vol_k * sigma_w : bull_threshold_pct / 100.0
+thr_dn = use_vol_scaling ? vol_k * sigma_w : bear_threshold_pct / 100.0
+
+raw_regime = na(log_ret) or na(thr_up) or na(thr_dn) ? int(na) :
+     log_ret >  thr_up ? 0 :
+     log_ret < -thr_dn ? 1 : 2
+
+// ────────────────────────────────────────────────────────────────────────────
+// Regime ribbon — very high transparency so price stays hero
+// ────────────────────────────────────────────────────────────────────────────
+ribbon_color = na(raw_regime) ? color(na) :
+     raw_regime == 0 ? color.rgb(132, 187, 161, 90) :
+     raw_regime == 1 ? color.rgb(197, 127, 134, 90) : color.rgb(164, 171, 183, 90)
+bgcolor(show_regime_ribbon ? ribbon_color : na, title = "Regime ribbon")
+
+// ────────────────────────────────────────────────────────────────────────────
+// Debounce — raw regime must hold `confirm_bars` before a flip is durable.
+// One mechanism now feeds labels, flip alerts, and (optionally) the counts.
+// ────────────────────────────────────────────────────────────────────────────
+raw_held = not na(raw_regime)
+for k = 0 to confirm_bars - 1
+    raw_held := raw_held and not na(raw_regime[k]) and raw_regime[k] == raw_regime
+
+var int stable_regime = na
+bool flip_event = false
+if barstate.isconfirmed and raw_held and not na(raw_regime) and (na(stable_regime) or raw_regime != stable_regime)
+    if show_transition_labels and not na(stable_regime)
+        flip_off = confirm_bars - 1
+        label.new(bar_index - flip_off, high, regime_abbr(stable_regime) + "  ->  " + regime_abbr(raw_regime), yloc = yloc.abovebar, style = label.style_label_down, color = regime_solid(raw_regime), textcolor = color.white, size = size.normal)
+    flip_event   := not na(stable_regime)
+    stable_regime := raw_regime
+
+// The regime stream the matrix learns from
+count_regime = count_debounced ? stable_regime : raw_regime
+
+// ────────────────────────────────────────────────────────────────────────────
+// Transition counting — float counts (decay-capable), confirmed bars only.
+// Row-major 3x3 flattened: idx = prev * 3 + curr.
+// ────────────────────────────────────────────────────────────────────────────
+var counts = array.new_float(9, 0.0)
+
+if barstate.isconfirmed
+    if decay_per_bar < 1.0
+        for i = 0 to 8
+            array.set(counts, i, array.get(counts, i) * decay_per_bar)
+    pr = count_regime[1]
+    if not na(pr) and not na(count_regime)
+        idx = pr * 3 + count_regime
+        array.set(counts, idx, array.get(counts, idx) + 1.0)
+
+// ────────────────────────────────────────────────────────────────────────────
+// Probability helpers — Laplace-smoothed row-normalisation, safe on empty rows
+// ────────────────────────────────────────────────────────────────────────────
+row_total(r) =>
+    array.get(counts, r * 3) + array.get(counts, r * 3 + 1) + array.get(counts, r * 3 + 2)
+
+prob(r, c) =>
+    rs    = row_total(r)
+    denom = rs + 3.0 * laplace_alpha
+    denom > 0.0 ? (array.get(counts, r * 3 + c) + laplace_alpha) / denom : 1.0 / 3.0
+
+fmt_pct(p) => str.tostring(math.round(p * 100)) + "%"
+
+// ────────────────────────────────────────────────────────────────────────────
+// Live signal — P(next=Bull | current) − P(next=Bear | current).
+// Computed every bar (9 array reads — cheap) so alerts can fire on it.
+// ────────────────────────────────────────────────────────────────────────────
+float sig = na
+if not na(count_regime)
+    sig := prob(count_regime, 0) - prob(count_regime, 1)
+
+stance = na(sig) ? "..." : sig > dead_zone ? "LONG" : sig < -dead_zone ? "SHORT" : "FLAT"
+
+long_cross  = not na(sig) and sig >  dead_zone and (na(sig[1]) or sig[1] <=  dead_zone)
+short_cross = not na(sig) and sig < -dead_zone and (na(sig[1]) or sig[1] >= -dead_zone)
+
+alertcondition(flip_event,  "Durable regime flip",  "Markov regime: durable regime change confirmed")
+alertcondition(long_cross,  "Signal turned LONG",   "Markov regime: signal crossed above dead zone (long)")
+alertcondition(short_cross, "Signal turned SHORT",  "Markov regime: signal crossed below dead zone (short)")
+
+// ────────────────────────────────────────────────────────────────────────────
+// Tables — created once with `var`, cells updated on the last bar only
+// ────────────────────────────────────────────────────────────────────────────
+var table tbl_banner     = table.new(banner_pos,     1, 1, bgcolor = c_bg,      border_width = 0)
+var table tbl_matrix     = table.new(matrix_pos,     4, 6, bgcolor = c_card_bg, border_width = 2, border_color = c_card_bg, frame_color = c_card_frame, frame_width = 1)
+var table tbl_stationary = table.new(stationary_pos, 3, 4, bgcolor = c_card_bg, border_width = 2, border_color = c_card_bg, frame_color = c_card_frame, frame_width = 1)
+
+if barstate.islast
+    // ── Build P + data-presence flags ──────────────────────────────────────
+    P = array.new_float(9, 0.0)
+    row_has_data = array.new_bool(3, false)
+    for r = 0 to 2
+        array.set(row_has_data, r, row_total(r) > 0.0)
+        for c = 0 to 2
+            array.set(P, r * 3 + c, prob(r, c))
+    n_total = row_total(0) + row_total(1) + row_total(2)
+
+    // ── Stationary: iterate a VECTOR pi := pi * P, seeded from empirical
+    //    state frequencies. Well-defined even when the chain is not ergodic
+    //    (v1 took row 0 of P^n, which is wrong in that case). ──────────────
+    p_bull = n_total > 0 ? row_total(0) / n_total : 1.0 / 3.0
+    p_bear = n_total > 0 ? row_total(1) / n_total : 1.0 / 3.0
+    p_side = n_total > 0 ? row_total(2) / n_total : 1.0 / 3.0
+    for _i = 1 to stationary_iters
+        q_bull = p_bull * array.get(P, 0) + p_bear * array.get(P, 3) + p_side * array.get(P, 6)
+        q_bear = p_bull * array.get(P, 1) + p_bear * array.get(P, 4) + p_side * array.get(P, 7)
+        q_side = p_bull * array.get(P, 2) + p_bear * array.get(P, 5) + p_side * array.get(P, 8)
+        p_bull := q_bull
+        p_bear := q_bear
+        p_side := q_side
+
+    // ── Banner: current regime + live signal + stance ──────────────────────
+    if show_regime_banner and not na(raw_regime)
+        sig_txt = na(sig) ? "" : " · signal " + (sig >= 0 ? "+" : "") + str.tostring(sig, "#.##") + " -> " + stance
+        table.cell(tbl_banner, 0, 0, "Currently: " + regime_name(raw_regime) + sig_txt, text_color = color.white, bgcolor = regime_solid(raw_regime), text_size = size.large, text_halign = text.align_center, text_valign = text.align_center)
+
+    // ── Transition matrix card ─────────────────────────────────────────────
+    if show_matrix_table
+        table.cell(tbl_matrix, 0, 0, "MARKOV REGIME", text_color = c_accent,   bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_left)
+        table.cell(tbl_matrix, 1, 0, "",              bgcolor = c_card_bg)
+        table.cell(tbl_matrix, 2, 0, "",              bgcolor = c_card_bg)
+        table.cell(tbl_matrix, 3, 0, "3x3",           text_color = c_foot_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_right)
+
+        table.cell(tbl_matrix, 0, 1, "",     bgcolor = c_card_bg)
+        table.cell(tbl_matrix, 1, 1, "BULL", text_color = c_hdr_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_center)
+        table.cell(tbl_matrix, 2, 1, "BEAR", text_color = c_hdr_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_center)
+        table.cell(tbl_matrix, 3, 1, "SIDE", text_color = c_hdr_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_center)
+
+        for r = 0 to 2
+            table.cell(tbl_matrix, 0, r + 2, regime_abbr(r), text_color = c_hdr_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_center)
+            has_data = array.get(row_has_data, r)
+            for c = 0 to 2
+                // "–" for rows never observed: a uniform 33% fallback is a
+                // numerical guard, not a measurement — never render it as one.
+                cell_str = has_data ? fmt_pct(array.get(P, r * 3 + c)) : "–"
+                is_diag  = r == c
+                cell_bg  = is_diag and has_data ? c_diag_bg  : c_card_bg
+                cell_txt = is_diag and has_data ? c_diag_txt : c_off_txt
+                cell_sz  = is_diag ? val_size : hdr_size
+                table.cell(tbl_matrix, c + 1, r + 2, cell_str, text_color = cell_txt, bgcolor = cell_bg, text_size = cell_sz, text_halign = text.align_center, text_valign = text.align_center)
+
+        table.cell(tbl_matrix, 0, 5, "next-state P · n=" + str.tostring(math.round(n_total)), text_color = c_foot_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_left)
+        table.cell(tbl_matrix, 1, 5, "",     bgcolor = c_card_bg)
+        table.cell(tbl_matrix, 2, 5, "",     bgcolor = c_card_bg)
+        table.cell(tbl_matrix, 3, 5, "live", text_color = c_accent, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_right)
+
+    // ── Stationary card — indices now match headers by construction ───────
+    if show_stationary_table
+        table.cell(tbl_stationary, 0, 0, "LONG-RUN MIX", text_color = c_accent, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_left)
+        table.cell(tbl_stationary, 1, 0, "", bgcolor = c_card_bg)
+        table.cell(tbl_stationary, 2, 0, "", bgcolor = c_card_bg)
+
+        table.cell(tbl_stationary, 0, 1, "BULL", text_color = c_hdr_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_center)
+        table.cell(tbl_stationary, 1, 1, "BEAR", text_color = c_hdr_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_center)
+        table.cell(tbl_stationary, 2, 1, "SIDE", text_color = c_hdr_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_center)
+
+        table.cell(tbl_stationary, 0, 2, fmt_pct(p_bull), text_color = c_diag_txt, bgcolor = c_diag_bg, text_size = val_size, text_halign = text.align_center, text_valign = text.align_center)
+        table.cell(tbl_stationary, 1, 2, fmt_pct(p_bear), text_color = c_diag_txt, bgcolor = c_diag_bg, text_size = val_size, text_halign = text.align_center, text_valign = text.align_center)
+        table.cell(tbl_stationary, 2, 2, fmt_pct(p_side), text_color = c_diag_txt, bgcolor = c_diag_bg, text_size = val_size, text_halign = text.align_center, text_valign = text.align_center)
+
+        table.cell(tbl_stationary, 0, 3, "steady state", text_color = c_foot_txt, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_left)
+        table.cell(tbl_stationary, 1, 3, "", bgcolor = c_card_bg)
+        table.cell(tbl_stationary, 2, 3, "live", text_color = c_accent, bgcolor = c_card_bg, text_size = hdr_size, text_halign = text.align_right)
+
+// =============================================================================
+// End of file
+// =============================================================================
